@@ -16,6 +16,7 @@ The application is designed in a generic way and serves as a reference for use-c
 - Java 25
 - Docker
 - kubectl
+- Helm 3 or later
 
 # Build & Run
 
@@ -29,42 +30,47 @@ application in a Kubernetes cluster.
 To build the Docker image for the application, run the following command:
 
 ```shell
-docker build -t file-sharing-app:<tag> .
+docker build -t file-sharing-app:local .
 ```
 
 ## Deployment
 
-The prepared Kubernetes manifests are targeted at running the application as part of
-[JAD](https://github.com/eclipse-dataspace-hub/jad). They therefore expect the following prerequisites to be met in
-the target cluster:
-
-- an existing `edc-v` namespace
-- a Gateway API installation with a gateway named `edcv-gateway` in that namespace
-- a running Keycloak instance (only required at runtime)
-- a running Siglet instance (only required at runtime)
-
-If you want to deploy the application outside of JAD, make sure these prerequisites are met, or adapt the
-manifests accordingly for, e.g. the namespace.
-
-If you are running a cluster locally using e.g. `KinD` or `k3d`, build the application's Docker image and load it into
-your local cluster before applying the manifests.
-
-All manifests reside inside the `k8s/` directory. When deployed, the manifests will deploy a MongoDB instance and
-the application itself. To deploy the application, run the following command:
+The Helm chart in [`k8s/`](k8s/) deploys the application and a single MongoDB instance with a persistent volume.
+Its defaults target [JAD](https://github.com/eclipse-dataspace-hub/jad): the `edc-v` namespace, a Gateway API
+installation with an `edcv-gateway` Gateway, and running Keycloak and Siglet instances.
 
 ```shell
-kubectl apply -k k8s/
+helm upgrade --install file-sharing-app ./k8s --namespace edc-v --create-namespace
 ```
 
-After deployment, the application will be available under `http://file-sharing-app.localhost`.
+To install a published chart, replace `./k8s` with `oci://ghcr.io/eclipse-dataspace-hub/charts/file-sharing-app` and pass
+`--version <chart-version>`. The publishing workflow uses the Git tag (without a leading `v`) as the chart version;
+manual runs use the version in `k8s/Chart.yaml`.
+
+The chart uses the GHCR application image with the `latest` tag by default. Pin a published commit SHA with
+`image.tag` for repeatable deployments. If you built `file-sharing-app:local`, load it into your cluster and add
+`--set image.repository=file-sharing-app --set image.tag=local --set image.pullPolicy=IfNotPresent` to the Helm command.
+Use `imagePullSecrets` for a private image.
+
+After installation, the default route is `http://file-sharing-app.localhost`. Use a values override file (`-f`) to
+change `config` (the Spring application settings) or `httpRoute`; set `httpRoute.enabled=false` for clusters without
+Gateway API. See [`k8s/values.yaml`](k8s/values.yaml) for all settings.
+
+The default MongoDB credentials are for local development only. Set `mongodb.existingSecret` to a Secret in the
+release namespace with `username` and `password` keys for other deployments. MongoDB applies these credentials only
+when initializing an empty volume, so use the existing database credentials when reusing a volume.
+
+**Migrating from Kustomize:** Helm does not automatically adopt existing resources. Back up MongoDB before migration.
+Stop the old MongoDB deployment before installing with `--set mongodb.persistence.existingClaim=mongodb-data` to
+reuse its PVC. Remove or rename conflicting app resources and routes before installing. Uninstalling the chart removes
+a chart-created PVC, but not a PVC supplied via `existingClaim`.
 
 ## Debugging
 
-The application's `deployment.yaml` defines a debug port on 5005. To enable remote debugging, forward the port to
-your local machine before connecting your debugger:
+Add `--set debug.enabled=true` to the Helm command to enable JDWP, then forward the port to your local machine:
 
 ```shell
-kubectl port-forward deployment/file-sharing-app <local-port>:5005
+kubectl -n edc-v port-forward deployment/file-sharing-app 5005:5005
 ```
 
 # Usage

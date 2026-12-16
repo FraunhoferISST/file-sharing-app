@@ -1,0 +1,81 @@
+name: Publish Helm Chart to GHCR
+
+on:
+  pull_request:
+    paths:
+      - 'k8s/**'
+      - '.github/workflows/publish-chart.yaml'
+  push:
+    tags:
+      - 'v*.*.*'
+      - '[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  HELM_VERSION: v3.16.3
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Lint and render chart
+        run: |
+          helm lint --strict k8s
+          helm template chart-validation k8s --namespace edc-v > /dev/null
+
+  publish:
+    if: github.event_name != 'pull_request'
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | helm registry login "$REGISTRY" \
+            --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Package and push chart
+        id: chart
+        run: |
+          version_args=()
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            version_args=(--version "$version")
+            printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          fi
+          # Chart versions follow release tags; image versions are managed separately.
+          dist="$(mktemp -d "${RUNNER_TEMP}/helm-chart.XXXXXX")"
+          helm package k8s --destination "$dist" "${version_args[@]}"
+          packages=("$dist"/*.tgz)
+          repository="oci://${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/charts"
+          helm push "${packages[0]}" "$repository"
+          printf 'path=%s\nrepository=%s\n' "${packages[0]}" "$repository" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.chart.outputs.path }}
+          generate_release_notes: true
+          body: |
+            Helm chart published to GHCR:
+
+            ```sh
+            helm pull ${{ steps.chart.outputs.repository }}/file-sharing-app --version ${{ steps.chart.outputs.version }}
+            ```

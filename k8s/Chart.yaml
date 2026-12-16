@@ -1,0 +1,8 @@
+apiVersion: v2
+name: file-sharing-app
+description: File sharing application and MongoDB for JAD.
+type: application
+version: 0.1.0
+appVersion: "latest"
+sources:
+  - https://github.com/eclipse-dataspace-hub/file-sharing-app

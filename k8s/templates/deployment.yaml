@@ -1,0 +1,71 @@
+{{- $name := default .Release.Name .Values.fullnameOverride -}}
+{{- $mongoName := printf "%s-mongodb" $name -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name | quote }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum | quote }}
+    spec:
+      serviceAccountName: {{ $name | quote }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: file-sharing-app
+          image: {{ printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag | toString) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: 8080
+              name: http
+            {{- if .Values.debug.enabled }}
+            - containerPort: 5005
+              name: debug
+            {{- end }}
+          env:
+            - name: SPRING_CONFIG_ADDITIONAL_LOCATION
+              value: /config/
+            - name: SPRING_MONGODB_HOST
+              value: {{ $mongoName | quote }}
+            - name: SPRING_MONGODB_PORT
+              value: "27017"
+            - name: SPRING_MONGODB_DATABASE
+              value: {{ .Values.mongodb.database | quote }}
+            - name: SPRING_MONGODB_AUTHENTICATIONDATABASE
+              value: admin
+            - name: SPRING_MONGODB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default $mongoName .Values.mongodb.existingSecret | quote }}
+                  key: username
+            - name: SPRING_MONGODB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default $mongoName .Values.mongodb.existingSecret | quote }}
+                  key: password
+            {{- if .Values.debug.enabled }}
+            - name: JAVA_TOOL_OPTIONS
+              value: "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005"
+            {{- end }}
+          volumeMounts:
+            - name: app-config
+              mountPath: /config/application.yaml
+              subPath: application.yaml
+              readOnly: true
+      volumes:
+        - name: app-config
+          configMap:
+            name: {{ $name }}-config
